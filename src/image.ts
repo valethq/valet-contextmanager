@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { extname, resolve } from "node:path";
+import { basename, extname, resolve } from "node:path";
 import { defineTool, type PluginContext, type ToolDefinition } from "@valethq/sdk";
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -68,7 +68,7 @@ export function viewImageTool(ctx: PluginContext): ToolDefinition<ViewImageInput
       const bytes = new Uint8Array(await file.arrayBuffer());
       const sniffed = sniffImageMime(bytes);
       if (!sniffed) return fail(`"${p}" is not a supported image (png, jpeg, gif, or webp).`);
-      const { id } = await ctx.store.blobs.put(bytes, { mime: sniffed, name: p.split("/").pop() });
+      const { id } = await ctx.store.blobs.put(bytes, { mime: sniffed, name: basename(p) });
       return {
         content: [
           { type: "image", mime: sniffed, blobId: id },
