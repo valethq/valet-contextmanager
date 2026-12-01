@@ -1,6 +1,7 @@
 import { readFile, readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
-import type { Logger, Role } from "@valethq/sdk";
+import { basename, isAbsolute, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import type { Logger, Role, SkillSummary } from "@valethq/sdk";
 
 const RANK: Record<Role, number> = { guest: 0, trusted: 1, owner: 2 };
 const MAX_LISTED = 60;
@@ -12,7 +13,8 @@ export interface Skill {
   minRole: Role;
   /** Absolute skill directory. */
   dir: string;
-  source: "project" | "global" | "custom";
+  source: "project" | "global" | "custom" | "catalog";
+  revision: string;
 }
 
 export interface SkillRoot {
@@ -65,6 +67,26 @@ async function isDir(p: string): Promise<boolean> {
   return (await stat(p).catch(() => undefined))?.isDirectory() ?? false;
 }
 
+export async function readSkill(
+  dir: string,
+  source: Skill["source"],
+  alias?: string,
+): Promise<Skill | undefined> {
+  const text = await readFile(join(dir, "SKILL.md"), "utf8").catch(() => undefined);
+  if (text === undefined) return undefined;
+  const { fields } = parseFrontmatter(text);
+  const description = (fields.description ?? "").replace(/\s+/g, " ").trim();
+  if (!description) return undefined;
+  return {
+    name: alias || fields.name?.trim() || basename(dir),
+    description,
+    minRole: isRole(fields.minRole) ? fields.minRole : "owner",
+    revision: createHash("sha256").update(text).digest("hex"),
+    dir,
+    source,
+  };
+}
+
 /** Skills under each root (`<root>/<dir>/SKILL.md`); the first root to claim a name wins. */
 export async function discoverSkills(roots: SkillRoot[], log: Logger): Promise<Skill[]> {
   const found = new Map<string, Skill>();
@@ -73,18 +95,13 @@ export async function discoverSkills(roots: SkillRoot[], log: Logger): Promise<S
     for (const entry of names) {
       const dir = join(root.dir, entry);
       if (!(await isDir(dir))) continue;
-      const text = await readFile(join(dir, "SKILL.md"), "utf8").catch(() => undefined);
-      if (text === undefined) continue;
-      const { fields } = parseFrontmatter(text);
-      const name = fields.name?.trim() || entry;
-      const description = (fields.description ?? "").replace(/\s+/g, " ").trim();
-      if (!description) {
+      const skill = await readSkill(dir, root.source);
+      if (!skill) {
+        if (!(await stat(join(dir, "SKILL.md")).catch(() => undefined))?.isFile()) continue;
         log.warn("skill has no description and is skipped", { dir });
         continue;
       }
-      if (found.has(name)) continue;
-      const minRole = isRole(fields.minRole) ? fields.minRole : "owner";
-      found.set(name, { name, description, minRole, dir, source: root.source });
+      if (!found.has(skill.name)) found.set(skill.name, skill);
     }
   }
   return [...found.values()];
@@ -119,18 +136,25 @@ export const visibleTo = (skills: Skill[], role: Role): Skill[] =>
 export const findSkill = (skills: Skill[], name: string): Skill | undefined => {
   const n = name.trim().toLowerCase();
   return (
-    skills.find((s) => s.name.toLowerCase() === n) ??
-    skills.find((s) => s.dir.split("/").at(-1)?.toLowerCase() === n)
+    skills.find((s) => s.name.toLowerCase() === n) ?? skills.find((s) => basename(s.dir).toLowerCase() === n)
   );
 };
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 3).trimEnd()}...` : s);
 
+export function skillSummaries(skills: Skill[]): SkillSummary[] {
+  return skills.slice(0, MAX_LISTED).map(({ name, description, revision }) => ({
+    name,
+    description: clip(description, MAX_DESCRIPTION),
+    revision,
+  }));
+}
+
 /** The preamble section: names and descriptions only, bodies load through skill_read. Empty when there are no skills. */
 export function renderSkills(skills: Skill[]): string {
   if (skills.length === 0) return "";
-  const shown = skills.slice(0, MAX_LISTED);
-  const lines = shown.map((s) => `- ${s.name}: ${clip(s.description, MAX_DESCRIPTION)}`);
+  const shown = skillSummaries(skills);
+  const lines = shown.map((s) => `- ${s.name}: ${s.description}`);
   if (skills.length > shown.length) lines.push(`- (${skills.length - shown.length} more not listed)`);
   return [
     "## Skills",

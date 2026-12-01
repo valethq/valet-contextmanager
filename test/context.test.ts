@@ -1,9 +1,14 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import type { ModelMessage } from "@valethq/sdk";
 import { AGENTS_RULE_NOTE, boot, cleanup, entry, model, project, session, text, workspace } from "./helpers";
 
 afterAll(cleanup);
 
-async function bootBuild(messages: ReturnType<typeof entry>[], window = 1_000_000) {
+async function bootBuild(
+  messages: ReturnType<typeof entry>[],
+  window = 1_000_000,
+  runTriggers?: Record<string, string>,
+) {
   const dir = await workspace({ "AGENTS.md": "ag" });
   const p = project("p1", dir);
   const s = session("s1", "p1");
@@ -11,11 +16,76 @@ async function bootBuild(messages: ReturnType<typeof entry>[], window = 1_000_00
     sessions: [s],
     projects: [p],
     messages: { s1: messages },
+    runTriggers,
   });
   return { impl, model: model(window) };
 }
 
 describe("build", () => {
+  test("queued turns end with their own input and replay a prior run's late tool exchange once", async () => {
+    const first = entry("s1", "user", [text("implement")]);
+    const second = entry("s1", "system", [text("verifier handoff")]);
+    const third = entry("s1", "user", [text("operator rework")]);
+    const call = {
+      type: "tool-call" as const,
+      callId: "c",
+      name: "verify",
+      input: {},
+      status: "done" as const,
+      output: "verified",
+    };
+    const output = entry("s1", "assistant", [call, text("first answer")], { runId: "first" });
+    const draft = entry("s1", "assistant", [text("handoff answer")], { runId: "second" });
+    const { impl, model: m } = await bootBuild([first, second, third, output, draft], 100_000, {
+      first: first.message.id,
+      second: second.message.id,
+      third: third.message.id,
+    });
+    const build = async (runId: string) =>
+      (await impl.build({ sessionId: "s1", runId, model: m, role: "owner" })).messages;
+    const prior: ModelMessage[] = [
+      { role: "user", content: [text("implement")] },
+      { role: "assistant", content: [{ type: "tool-call", callId: "c", name: "verify", input: {} }] },
+      { role: "tool", callId: "c", content: [text("verified")] },
+      { role: "assistant", content: [text("first answer")] },
+      { role: "user", content: [text("verifier handoff")] },
+    ];
+    expect(await build("first")).toEqual(prior.slice(0, 1));
+    expect(await build("second")).toEqual(prior);
+    expect(await build("third")).toEqual([
+      ...prior,
+      { role: "assistant", content: [text("handoff answer")] },
+      { role: "user", content: [text("operator rework")] },
+    ]);
+  });
+
+  test("a later compaction cannot absorb the current trigger or its uncovered prior reply", async () => {
+    const old = entry("s1", "user", [text("earlier request")]);
+    const summary = (coversThroughSeq: number, summary: string) =>
+      entry("s1", "system", [
+        { type: "compaction", by: "valet", status: "completed", coversThroughSeq, summary },
+      ]);
+    const previous = summary(old.message.seq, "earlier summary");
+    const current = entry("s1", "user", [text("queued request")]);
+    const answer = entry("s1", "assistant", [text("late reply")], { runId: "old" });
+    const later = summary(answer.message.seq, "includes queued request");
+    const { impl, model: m } = await bootBuild([old, previous, current, answer, later], 100_000, {
+      old: old.message.id,
+      current: current.message.id,
+    });
+    const built = await impl.build({ sessionId: "s1", runId: "current", model: m, role: "owner" });
+    expect(built.messages).toEqual([
+      {
+        role: "user",
+        content: [
+          text("[valet: summary of the earlier part of this chat, compacted by valet]\nearlier summary"),
+        ],
+      },
+      { role: "assistant", content: [text("late reply")] },
+      { role: "user", content: [text("queued request")] },
+    ]);
+  });
+
   test("maps history to ModelMessage with text parts only", async () => {
     const { impl, model: m } = await bootBuild([
       entry("s1", "user", [text("hello")]),

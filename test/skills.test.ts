@@ -77,6 +77,38 @@ describe("frontmatter", () => {
 });
 
 describe("preamble", () => {
+  test("lists catalog skills in model contexts and suppresses native copies for the matching harness", async () => {
+    const dir = await workspace({
+      "skills/native/SKILL.md": skill("native", "A filesystem skill."),
+      "skills/on-demand/SKILL.md": skill("on-demand", "A managed skill."),
+    });
+    const b = boot({
+      sessions: [session("s1", "p1")],
+      projects: [project("p1", dir)],
+      skillCatalog: {
+        async list() {
+          return [
+            { name: "native", dir: join(dir, "skills/native"), revision: "v1", nativeProviders: ["harness"] },
+            {
+              name: "on-demand",
+              dir: join(dir, "skills/on-demand"),
+              revision: "v2",
+              description: "From the catalog.",
+              minRole: "owner",
+            },
+          ];
+        },
+      },
+    });
+    const built = await b.impl.build({ sessionId: "s1", runId: "r", model: model(100_000), role: "owner" });
+    expect(built.system).toContain("native");
+    const request = { sessionId: "s1", runId: "r", providerId: "harness", role: "owner" as const };
+    const initial = await b.impl.agentContext?.({ ...request, initial: true });
+    expect(initial?.preamble).not.toContain("native");
+    expect(initial?.preamble).toContain("on-demand");
+    expect((await b.impl.agentContext?.({ ...request, initial: false }))?.preamble).toBeUndefined();
+  });
+
   test("lists skills from the project and from valet home; the project wins a name clash", async () => {
     const { b } = await setup(
       {

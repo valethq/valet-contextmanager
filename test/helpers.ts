@@ -16,6 +16,7 @@ import type {
   Role,
   ScopeDefinition,
   Session,
+  SkillCatalogProvider,
   ToolDefinition,
   ToolProvider,
   UtilityModel,
@@ -160,7 +161,7 @@ export function entry(
   };
 }
 
-export const text = (t: string): PartData => ({ type: "text", text: t });
+export const text = (t: string): Extract<PartData, { type: "text" }> => ({ type: "text", text: t });
 
 export const AGENTS_RULE_NOTE =
   "(Devin CLI also loads this file as an always-on rule cut at 16 KB; this full copy supersedes it.)";
@@ -196,8 +197,10 @@ export function boot(
     valetHome?: string;
     config?: ContextConfig;
     policy?: PolicyProvider;
+    skillCatalog?: SkillCatalogProvider;
     /** Run ids a tool or context call is stamped with, and the caller each resolves to. */
     runCallers?: Record<string, Caller>;
+    runTriggers?: Record<string, string>;
   } = {},
 ): Booted {
   const warns: Booted["warns"] = [];
@@ -238,7 +241,10 @@ export function boot(
       },
       maybe: (scope: string, key?: string) =>
         scope === "inference" ? o.inference?.[key ?? ""] : scope === "policy" ? o.policy : undefined,
-      all: () => [],
+      all: (scope: string) =>
+        scope === "skill-catalog" && o.skillCatalog
+          ? [{ key: "fixture", plugin: "valet-fixture", impl: o.skillCatalog }]
+          : [],
       watch: () => ({ dispose() {} }),
     },
     events: {
@@ -269,6 +275,7 @@ export function boot(
       },
       projects: { get: (id: string) => projects.get(id) },
       runs: {
+        get: (id: string) => (o.runTriggers?.[id] ? { triggerMessageId: o.runTriggers[id] } : undefined),
         caller: (runId: string) => {
           const who = o.runCallers?.[runId];
           if (!who) throw new Error(`unknown run "${runId}"`);

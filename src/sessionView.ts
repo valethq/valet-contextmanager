@@ -1,4 +1,5 @@
 import type { Message, Part, PluginContext, Session } from "@valethq/sdk";
+import { recallParts } from "./history";
 
 const TOTAL_CHARS = 40_000;
 const stamp = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")}Z`;
@@ -67,7 +68,11 @@ export function viewSession(ctx: PluginContext, session: Session, req: ViewReque
   let used = 0;
   let last = window[0]?.message.seq ?? 0;
   for (const { message, parts } of window) {
-    const block = renderMessage(message, parts, req.maxChars);
+    const block = renderMessage(
+      message,
+      recallParts(message, parts, typeof session.settings.chauffeurGarage === "string"),
+      req.maxChars,
+    );
     if (block === undefined) {
       last = message.seq;
       continue;

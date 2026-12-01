@@ -1,3 +1,4 @@
+import { sessionProject } from "./session-project";
 import type {
   ContextManager,
   ModelMessage,
@@ -8,10 +9,17 @@ import type {
   Role,
 } from "@valethq/sdk";
 import { can, sessionResource } from "@valethq/sdk";
-import { historyBudget, latestValetSummary, modelHistory, transcript, trimHistory } from "./history";
+import {
+  entriesForRun,
+  historyBudget,
+  latestValetSummary,
+  modelHistory,
+  transcript,
+  trimHistory,
+} from "./history";
 import { loadPersonaFiles } from "./persona";
 import { loadSkills } from "./skillLoad";
-import { renderSkills } from "./skills";
+import { renderSkills, skillSummaries } from "./skills";
 import { compactionThreshold, personaCap } from "./settings";
 
 const AGENTS_RULE_NOTE =
@@ -66,13 +74,14 @@ interface OpenCompaction {
 export function createContextManager(ctx: PluginContext): ContextManager {
   const open = new Map<string, OpenCompaction>();
 
-  async function start(sessionId: string, by: string): Promise<string> {
+  async function start(sessionId: string, by: string, filtered = false): Promise<string> {
     const entries = ctx.store.messages.list(sessionId);
     const coversThroughSeq = entries.at(-1)?.message.seq ?? 0;
     const res = await ctx.store.messages.create({
       sessionId,
       role: "system",
       origin: { platform: "system", conversationId: sessionId },
+      ...(filtered ? { meta: { chauffeurContextFiltered: true } } : {}),
       status: "streaming",
       parts: [],
     });
@@ -113,7 +122,7 @@ export function createContextManager(ctx: PluginContext): ContextManager {
   async function loadFiles(sessionId: string, role: Role): Promise<PersonaFile[]> {
     const session = ctx.store.sessions.get(sessionId);
     if (!session) throw new Error(`valet-contextmanager: unknown session "${sessionId}"`);
-    const project = ctx.store.projects.get(session.projectId);
+    const project = sessionProject(ctx, session);
     if (!project) throw new Error(`valet-contextmanager: unknown project "${session.projectId}"`);
     return loadPersonaFiles(
       project.workspaceDir,
@@ -125,6 +134,19 @@ export function createContextManager(ctx: PluginContext): ContextManager {
   }
 
   return {
+    async agentContext({ sessionId, runId, providerId, role, initial, model }) {
+      const skills =
+        mayReadSkills(ctx, sessionId, runId) && providerId
+          ? await loadSkills(ctx, sessionId, role, providerId)
+          : [];
+      return {
+        skills: skillSummaries(skills),
+        ...(initial
+          ? { preamble: renderPreamble(await loadFiles(sessionId, role), renderSkills(skills), model) }
+          : {}),
+      };
+    },
+
     async preamble({ sessionId, role, model }) {
       return renderPreamble(
         await loadFiles(sessionId, role),
@@ -139,8 +161,10 @@ export function createContextManager(ctx: PluginContext): ContextManager {
         ? renderSkills(await loadSkills(ctx, sessionId, role))
         : "";
       const system = renderPreamble(files, skills, model);
-      const entries = ctx.store.messages.list(sessionId);
-      const cut = latestValetSummary(entries);
+      const turn = entriesForRun(ctx.store.messages.list(sessionId), runId, (id) =>
+        ctx.store.runs.get(id)?.triggerMessageId,
+      );
+      const cut = latestValetSummary(turn.entries, turn.triggerSeq);
       const messages: ModelMessage[] = [];
       const chars: number[] = [];
       if (cut) {
@@ -148,7 +172,11 @@ export function createContextManager(ctx: PluginContext): ContextManager {
         messages.push({ role: "user" as const, content: [{ type: "text" as const, text }] });
         chars.push(text.length);
       }
-      const history = modelHistory(entries, { runId, images: model.input.includes("image"), cut });
+      const history = modelHistory(turn.entries, {
+        runId, images: model.input.includes("image"), cut, triggerSeq: turn.triggerSeq,
+        boundTools: role === "owner" && turn.entries.some(({ message, parts }) =>
+          message.seq === turn.triggerSeq && parts.some(({ data }) => data.type === "custom" && data.kind === "valet-chauffeur/notebook@1")),
+      });
       messages.push(...history.messages);
       chars.push(...history.chars);
       const total = trimHistory(messages, chars, system.length, historyBudget(model), cut ? 1 : 0);
@@ -175,7 +203,7 @@ export function createContextManager(ctx: PluginContext): ContextManager {
       const entries = ctx.store.messages.list(sessionId);
       const text = transcript(entries, latestValetSummary(entries));
       if (text === "") throw new Error("nothing to compact yet");
-      const compactionId = await start(sessionId, "valet");
+      const compactionId = await start(sessionId, "valet", true);
       try {
         const summary = (await summarize(text)).trim();
         if (summary === "") throw new Error("compaction summary was empty");

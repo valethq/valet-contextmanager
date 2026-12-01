@@ -1,4 +1,5 @@
 import type { Message, ModelContent, ModelMessage, Part, PartData } from "@valethq/sdk";
+import { boundHistoricalResults, type HistoricalResult } from "./tool-history";
 
 export interface Entry {
   message: Message;
@@ -11,6 +12,58 @@ export interface SummaryCut {
 }
 
 type ToolCallData = Extract<PartData, { type: "tool-call" }>;
+
+// These versioned Chauffeur parts are snapshots of the trigger, including an empty notebook after a clear.
+const turnScopedKinds = new Set([
+  "valet-chauffeur/role@1",
+  "valet-chauffeur/notebook@1",
+  "valet-chauffeur/working-context@1",
+]);
+
+function turnScoped(data: PartData): boolean {
+  return data.type === "custom" && turnScopedKinds.has(data.kind);
+}
+
+function notebookCall(data: PartData): data is ToolCallData {
+  if (data.type !== "tool-call") return false;
+  const isNotebook = (name: string | undefined) =>
+    name === "garage_notebook" || (name?.startsWith("mcp__") && name.endsWith("__garage_notebook"));
+  return Boolean(isNotebook(data.name) || isNotebook(data.title));
+}
+
+function historicalParts(parts: Part[]): Part[] {
+  return parts.flatMap((part) => {
+    const data = part.data;
+    if (turnScoped(data)) return [];
+    if (!notebookCall(data)) return [part];
+    // Keep the call/result pair and status. Paths, write arguments and tool output can all contain old notes.
+    return [
+      {
+        ...part,
+        data: {
+          type: data.type,
+          callId: data.callId,
+          name: data.name,
+          status: data.status,
+          input: {},
+          output: "[Earlier private notebook operation; read the current file if needed.]",
+        },
+      },
+    ];
+  });
+}
+
+function filteredSummary(message: Message): boolean {
+  return message.role === "system" && message.origin?.platform === "system" &&
+    message.meta.chauffeurContextFiltered === true;
+}
+
+/** Generic search and session recall never return private notebook bodies or retired snapshot summaries. */
+export function recallParts(message: Message, parts: Part[], garageRoot: boolean): Part[] {
+  const visible = historicalParts(parts);
+  if (!garageRoot) return visible;
+  return visible.filter(({ data }) => data.type !== "compaction" || (data.by === "valet" && filteredSummary(message)));
+}
 
 // spec-gap: only image file parts have a ModelContent form; other files stay a text note.
 export function fileNote(message: Message, file: Extract<PartData, { type: "file" }>): string {
@@ -84,7 +137,7 @@ export function transcript(entries: Entry[], since: SummaryCut | undefined): str
   const lines: string[] = [];
   for (const { message, parts } of entries) {
     if (since !== undefined && message.seq <= since.coversThroughSeq) continue;
-    const body = parts.flatMap((p) => {
+    const body = historicalParts(parts).flatMap((p) => {
       const line = partLine(message, p.data);
       return line === undefined ? [] : [line];
     });
@@ -95,17 +148,60 @@ export function transcript(entries: Entry[], since: SummaryCut | undefined): str
 }
 
 /** The latest completed valet summary. Harness markers and blank, failed, or open compactions do not cut history. */
-export function latestValetSummary(entries: Entry[]): SummaryCut | undefined {
+export function latestValetSummary(entries: Entry[], beforeSeq?: number): SummaryCut | undefined {
+  let firstSnapshot = Infinity;
+  for (const { message, parts } of entries) {
+    if (parts.some(({ data }) => turnScoped(data) || notebookCall(data))) {
+      firstSnapshot = Math.min(firstSnapshot, message.seq);
+    }
+  }
   let found: SummaryCut | undefined;
-  for (const { parts } of entries) {
+  for (const { message, parts } of entries) {
     for (const { data } of parts) {
       if (data.type !== "compaction" || data.by !== "valet" || data.status !== "completed") continue;
+      if (beforeSeq !== undefined && data.coversThroughSeq >= beforeSeq) continue;
+      if (data.coversThroughSeq >= firstSnapshot && !filteredSummary(message)) continue;
       const summary = data.summary?.trim() ?? "";
       if (summary === "") continue;
       found = { summary, coversThroughSeq: data.coversThroughSeq };
     }
   }
   return found;
+}
+
+/** A previous answer may be stored after several queued requests. Replay each answer with its trigger. */
+export function entriesForRun(
+  entries: Entry[],
+  runId: string,
+  triggerFor: (runId: string) => string | null | undefined,
+): { entries: Entry[]; triggerSeq?: number } {
+  const triggerId = triggerFor(runId);
+  const trigger = entries.find(({ message }) => message.id === triggerId)?.message;
+  if (!trigger) return { entries };
+
+  const ids = new Set(entries.map(({ message }) => message.id));
+  const replies = new Map<string, Entry[]>();
+  const timeline: Entry[] = [];
+  for (const entry of entries) {
+    const { message } = entry;
+    if (message.runId && (message.role === "assistant" || message.role === "tool")) {
+      if (message.runId === runId) continue;
+      const parent = triggerFor(message.runId);
+      if (parent && ids.has(parent)) {
+        if (parent !== trigger.id) {
+          const group = replies.get(parent);
+          if (group) group.push(entry);
+          else replies.set(parent, [entry]);
+        }
+        continue;
+      }
+    }
+    if (message.seq <= trigger.seq) timeline.push(entry);
+  }
+  return {
+    entries: timeline.flatMap((entry) => [entry, ...(replies.get(entry.message.id) ?? [])]),
+    triggerSeq: trigger.seq,
+  };
 }
 
 function block(message: Message, data: PartData, images: boolean): ModelContent[] {
@@ -165,19 +261,24 @@ function assistantMessages(message: Message, parts: Part[], images: boolean): Mo
 
 export function modelHistory(
   entries: Entry[],
-  opts: { runId: string; images: boolean; cut?: SummaryCut },
+  opts: { runId: string; images: boolean; cut?: SummaryCut; triggerSeq?: number; boundTools?: boolean },
 ): { messages: ModelMessage[]; chars: number[] } {
   const messages: ModelMessage[] = [];
-  const chars: number[] = [];
+  const evidence: HistoricalResult[] = [];
   for (const { message, parts } of entries) {
     if (message.role === "assistant" && message.runId === opts.runId) continue;
     if (opts.cut && message.seq <= opts.cut.coversThroughSeq) continue;
-    for (const m of messageModels(message, parts, opts.images)) {
+    const visible = message.seq === opts.triggerSeq ? parts : historicalParts(parts);
+    const completed = opts.boundTools && message.role === "assistant" && message.runId &&
+      new Set(parts.flatMap(({ data }) => data.type === "tool-call" && !Boolean(notebookCall(data)) &&
+        data.status !== "pending" && data.status !== "running" ? [data.callId] : []));
+    for (const m of messageModels(message, visible, opts.images)) {
       messages.push(m);
-      chars.push(contentChars(m.content));
+      if (completed && m.role === "tool" && completed.has(m.callId)) evidence.push({ message: m, seq: message.seq });
     }
   }
-  return { messages, chars };
+  boundHistoricalResults(evidence);
+  return { messages, chars: messages.map((message) => contentChars(message.content)) };
 }
 
 function contentChars(content: ModelContent[]): number {

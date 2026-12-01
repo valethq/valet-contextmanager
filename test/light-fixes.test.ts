@@ -71,7 +71,7 @@ describe("light fixes", () => {
     });
     const skillDir = join(dir, "skill");
     const skills = async (): Promise<Skill[]> => [
-      { name: "s", dir: skillDir, description: "d", minRole: "guest", source: "project" },
+      { name: "s", dir: skillDir, description: "d", minRole: "guest", source: "project", revision: "1" },
     ];
     const tool = skillReadTool(aclCtx(), skills);
     const call = { cwd: dir, role: "owner", caller: caller() } as ToolCall;

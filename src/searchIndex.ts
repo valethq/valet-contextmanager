@@ -1,4 +1,5 @@
 import type { Message, Part, PluginContext } from "@valethq/sdk";
+import { recallParts } from "./history";
 
 const MIGRATIONS = [
   {
@@ -15,6 +16,12 @@ const MIGRATIONS = [
     CREATE INDEX p_contextmanager_msgs_session ON p_contextmanager_msgs(session_id);
     CREATE TABLE p_contextmanager_seen (session_id TEXT PRIMARY KEY, last_message_at INTEGER);
     CREATE VIRTUAL TABLE p_contextmanager_search USING fts5(text, tokenize = 'porter unicode61');`,
+  },
+  {
+    id: "002_rebuild_private_context",
+    up: `DELETE FROM p_contextmanager_search;
+      DELETE FROM p_contextmanager_msgs;
+      DELETE FROM p_contextmanager_seen;`,
   },
 ];
 
@@ -83,7 +90,9 @@ export function createSearchIndex(ctx: PluginContext): SearchIndex {
       dropText.run(old.id);
       dropRow.run(old.id);
     }
-    const text = searchableText(parts);
+    const garageRoot =
+      typeof ctx.store.sessions.get(message.sessionId)?.settings.chauffeurGarage === "string";
+    const text = searchableText(recallParts(message, parts, garageRoot));
     if (text === "") return;
     const row = addRow.get(
       message.id,
