@@ -214,13 +214,13 @@ describe("skill_read", () => {
       "skills/alpha/SKILL.md": skill("alpha", "Does alpha."),
       "skills/alpha/notes.md": "bundled notes",
       "skills/alpha/blob.bin": "ab\0cd",
-      "secret.txt": "TOPSECRET",
+      "secrets/secret.txt": "TOPSECRET",
     });
-    await symlink(join(dir, "secret.txt"), join(dir, "skills/alpha/leak.txt"));
+    await symlink(join(dir, "secrets"), join(dir, "skills/alpha/leak"), "junction");
     const tool = (await skillRead(b)) as ToolDefinition<{ name: string; file?: string }>;
     const run = (file: string) => tool.invoke({ name: "alpha", file }, call());
     expect(text(await run("notes.md"))).toBe("bundled notes");
-    for (const bad of ["../../secret.txt", "leak.txt", "/etc/passwd"]) {
+    for (const bad of ["../../secrets/secret.txt", "leak/secret.txt", join(dir, "secrets/secret.txt")]) {
       const r = await run(bad);
       expect(r.isError).toBe(true);
       expect(text(r)).not.toContain("TOPSECRET");
@@ -249,7 +249,7 @@ describe("skill_read", () => {
       "elsewhere/linked/SKILL.md": skill("linked", "Via symlink."),
       "skills/.keep": "",
     });
-    await symlink(join(dir, "elsewhere/linked"), join(dir, "skills/linked"));
+    await symlink(join(dir, "elsewhere/linked"), join(dir, "skills/linked"), "junction");
     expect(await b.impl.preamble({ sessionId: "s1", role: "owner" })).toContain("- linked: Via symlink.");
     await mkdir(join(dir, "skills/fresh"), { recursive: true });
     await writeFile(join(dir, "skills/fresh/SKILL.md"), skill("fresh", "Added later."));

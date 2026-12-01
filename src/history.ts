@@ -24,7 +24,7 @@ function turnScoped(data: PartData): boolean {
   return data.type === "custom" && turnScopedKinds.has(data.kind);
 }
 
-function notebookCall(data: PartData): data is ToolCallData {
+function notebookCall(data: PartData): boolean {
   if (data.type !== "tool-call") return false;
   const isNotebook = (name: string | undefined) =>
     name === "garage_notebook" || (name?.startsWith("mcp__") && name.endsWith("__garage_notebook"));
@@ -35,7 +35,7 @@ function historicalParts(parts: Part[]): Part[] {
   return parts.flatMap((part) => {
     const data = part.data;
     if (turnScoped(data)) return [];
-    if (!notebookCall(data)) return [part];
+    if (data.type !== "tool-call" || !notebookCall(data)) return [part];
     // Keep the call/result pair and status. Paths, write arguments and tool output can all contain old notes.
     return [
       {
@@ -54,15 +54,20 @@ function historicalParts(parts: Part[]): Part[] {
 }
 
 function filteredSummary(message: Message): boolean {
-  return message.role === "system" && message.origin?.platform === "system" &&
-    message.meta.chauffeurContextFiltered === true;
+  return (
+    message.role === "system" &&
+    message.origin?.platform === "system" &&
+    message.meta.chauffeurContextFiltered === true
+  );
 }
 
 /** Generic search and session recall never return private notebook bodies or retired snapshot summaries. */
 export function recallParts(message: Message, parts: Part[], garageRoot: boolean): Part[] {
   const visible = historicalParts(parts);
   if (!garageRoot) return visible;
-  return visible.filter(({ data }) => data.type !== "compaction" || (data.by === "valet" && filteredSummary(message)));
+  return visible.filter(
+    ({ data }) => data.type !== "compaction" || (data.by === "valet" && filteredSummary(message)),
+  );
 }
 
 // spec-gap: only image file parts have a ModelContent form; other files stay a text note.
@@ -106,7 +111,7 @@ function toolMessage(data: ToolCallData): ModelMessage {
 
 function renderTool(data: ToolCallData): string {
   const output = clip(contentText(toolContent(data)), TOOL_OUTPUT_CLIP);
-  return `[tool ${data.name} input=${jsonText(data.input)} output=${output}]`;
+  return `[tool ${data.name} status=${data.status} input=${clip(jsonText(data.input), TOOL_OUTPUT_CLIP)} output=${output}]`;
 }
 
 function contentText(content: ModelContent[]): string {
@@ -269,12 +274,24 @@ export function modelHistory(
     if (message.role === "assistant" && message.runId === opts.runId) continue;
     if (opts.cut && message.seq <= opts.cut.coversThroughSeq) continue;
     const visible = message.seq === opts.triggerSeq ? parts : historicalParts(parts);
-    const completed = opts.boundTools && message.role === "assistant" && message.runId &&
-      new Set(parts.flatMap(({ data }) => data.type === "tool-call" && !Boolean(notebookCall(data)) &&
-        data.status !== "pending" && data.status !== "running" ? [data.callId] : []));
+    const completed =
+      opts.boundTools &&
+      message.role === "assistant" &&
+      message.runId &&
+      new Set(
+        parts.flatMap(({ data }) =>
+          data.type === "tool-call" &&
+          !notebookCall(data) &&
+          data.status !== "pending" &&
+          data.status !== "running"
+            ? [data.callId]
+            : [],
+        ),
+      );
     for (const m of messageModels(message, visible, opts.images)) {
       messages.push(m);
-      if (completed && m.role === "tool" && completed.has(m.callId)) evidence.push({ message: m, seq: message.seq });
+      if (completed && m.role === "tool" && completed.has(m.callId))
+        evidence.push({ message: m, seq: message.seq });
     }
   }
   boundHistoricalResults(evidence);
@@ -318,14 +335,6 @@ function groupEnd(messages: ModelMessage[], start: number): number {
   return end;
 }
 
-function remove(messages: ModelMessage[], chars: number[], start: number, end: number): number {
-  let n = 0;
-  for (let i = start; i < end; i++) n += chars[i] ?? 0;
-  messages.splice(start, end - start);
-  chars.splice(start, end - start);
-  return n;
-}
-
 /** Drops the oldest history until it fits. Keeps the summary and the latest user turn, tool pairs included. */
 export function trimHistory(
   messages: ModelMessage[],
@@ -344,22 +353,23 @@ export function trimHistory(
     if (messages[i]?.role === "user") latestUser = i;
   }
 
-  let trimmed = false;
-  for (;;) {
-    const start = summaryCount;
-    if (start >= messages.length) break;
+  let start = summaryCount;
+  while (start < messages.length) {
     const head = messages[start];
     if (!head) break;
-    if (!over() && !(trimmed && head.role !== "user")) break;
+    if (!over() && !(start > summaryCount && head.role !== "user")) break;
 
     const end = groupEnd(messages, start);
     if (latestUser !== -1 && (start >= latestUser || end > latestUser)) break;
     if (latestUser === -1 && summaryCount === 0 && end >= messages.length) break;
     if (end <= start) break;
 
-    total -= remove(messages, chars, start, end);
-    if (latestUser !== -1) latestUser -= end - start;
-    trimmed = true;
+    for (let i = start; i < end; i++) total -= chars[i] ?? 0;
+    start = end;
+  }
+  if (start > summaryCount) {
+    messages.splice(summaryCount, start - summaryCount);
+    chars.splice(summaryCount, start - summaryCount);
   }
   return total;
 }

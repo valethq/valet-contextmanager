@@ -161,8 +161,10 @@ export function createContextManager(ctx: PluginContext): ContextManager {
         ? renderSkills(await loadSkills(ctx, sessionId, role))
         : "";
       const system = renderPreamble(files, skills, model);
-      const turn = entriesForRun(ctx.store.messages.list(sessionId), runId, (id) =>
-        ctx.store.runs.get(id)?.triggerMessageId,
+      const turn = entriesForRun(
+        ctx.store.messages.list(sessionId),
+        runId,
+        (id) => ctx.store.runs.get(id)?.triggerMessageId,
       );
       const cut = latestValetSummary(turn.entries, turn.triggerSeq);
       const messages: ModelMessage[] = [];
@@ -173,9 +175,17 @@ export function createContextManager(ctx: PluginContext): ContextManager {
         chars.push(text.length);
       }
       const history = modelHistory(turn.entries, {
-        runId, images: model.input.includes("image"), cut, triggerSeq: turn.triggerSeq,
-        boundTools: role === "owner" && turn.entries.some(({ message, parts }) =>
-          message.seq === turn.triggerSeq && parts.some(({ data }) => data.type === "custom" && data.kind === "valet-chauffeur/notebook@1")),
+        runId,
+        images: model.input.includes("image"),
+        cut,
+        triggerSeq: turn.triggerSeq,
+        boundTools:
+          role === "owner" &&
+          turn.entries.some(
+            ({ message, parts }) =>
+              message.seq === turn.triggerSeq &&
+              parts.some(({ data }) => data.type === "custom" && data.kind === "valet-chauffeur/notebook@1"),
+          ),
       });
       messages.push(...history.messages);
       chars.push(...history.chars);

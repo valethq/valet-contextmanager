@@ -37,7 +37,7 @@ describe("light fixes", () => {
     expect(puts).toHaveLength(0);
     const ok = await tool.invoke({ path: "real.png" }, call);
     expect(ok.isError).toBeUndefined();
-    expect(puts).toHaveLength(1);
+    expect(puts).toEqual([{ mime: "image/png", name: "real.png" }]);
   });
 
   test("C2: persona cap read stops on a UTF-8 boundary and reports full file size", async () => {

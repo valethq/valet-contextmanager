@@ -19,7 +19,12 @@ export function boundHistoricalResults(results: HistoricalResult[]): void {
     if (keep === text.length) continue;
     const tail = Math.floor(keep / 3);
     const marker = `[${text.length - keep} chars omitted. garage_notebook read_tool_output: messageSeq=${seq}, callId=${JSON.stringify(message.callId)}]`;
-    const excerpt = [text.slice(0, keep - tail), marker, tail ? text.slice(-tail) : ""].filter(Boolean).join("\n");
-    message.content = [{ type: "text", text: excerpt }, ...message.content.filter((block) => block.type !== "text")];
+    const excerpt = [text.slice(0, keep - tail), marker, tail ? text.slice(-tail) : ""]
+      .filter(Boolean)
+      .join("\n");
+    message.content = [
+      { type: "text", text: excerpt },
+      ...message.content.filter((block) => block.type !== "text"),
+    ];
   }
 }

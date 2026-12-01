@@ -262,9 +262,9 @@ describe("compaction transcript and summary cut", () => {
     expect(seen).toEqual([
       [
         "user: look\n[attached: a.png (image/png)]",
-        'assistant: checking\n[tool exec input={"cmd":"ls"} output=file.txt\n[image image/png]]\ndone',
+        'assistant: checking\n[tool exec status=done input={"cmd":"ls"} output=file.txt\n[image image/png]]\ndone',
         "user: [attached: notes.txt (text/plain)]",
-        `assistant: [tool exec input={"cmd":"cat"} output=${"o".repeat(2_000)}... [4 more chars]]`,
+        `assistant: [tool exec status=done input={"cmd":"cat"} output=${"o".repeat(2_000)}... [4 more chars]]`,
         "assistant: [presented to the user: out.txt (text/plain)]",
         "system: body text",
       ].join("\n\n"),
