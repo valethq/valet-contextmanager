@@ -8,7 +8,14 @@ import type {
   Role,
 } from "@valethq/sdk";
 import { can, sessionResource } from "@valethq/sdk";
-import { historyBudget, latestValetSummary, modelHistory, transcript, trimHistory } from "./history";
+import {
+  handoffLines,
+  historyBudget,
+  latestValetSummary,
+  modelHistory,
+  transcript,
+  trimHistory,
+} from "./history";
 import { loadPersonaFiles } from "./persona";
 import { loadSkills } from "./skillLoad";
 import { renderSkills } from "./skills";
@@ -153,6 +160,10 @@ export function createContextManager(ctx: PluginContext): ContextManager {
       chars.push(...history.chars);
       const total = trimHistory(messages, chars, system.length, historyBudget(model), cut ? 1 : 0);
       return { system, messages, estimatedTokens: Math.ceil(total / 4), files };
+    },
+
+    async handoff({ entries }) {
+      return handoffLines(entries);
     },
 
     async shouldCompact({ model, lastUsage }) {

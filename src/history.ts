@@ -36,7 +36,8 @@ function jsonText(value: unknown): string {
 // spec-gap: a pending or running tool call is replayed as "interrupted" so the call still has a result.
 function toolContent(data: ToolCallData): ModelContent[] {
   if (data.status === "pending" || data.status === "running") return [{ type: "text", text: "interrupted" }];
-  if (data.result?.content) return data.result.content;
+  if (data.result && (data.result.content.length || typeof data.result.meta?.exitCode !== "number"))
+    return data.result.content;
   return [{ type: "text", text: data.output ?? "" }];
 }
 
@@ -77,6 +78,26 @@ function partLine(message: Message, data: PartData): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** One group per stored message, so trimming keeps tools beside their results. */
+export function handoffLines(entries: Entry[]): string[] {
+  return entries.flatMap(({ message, parts }) => {
+    const body = parts
+      .flatMap(({ data }) => {
+        if (data.type !== "tool-call") return partLine(message, data) ?? [];
+        const output = clip(contentText(toolContent(data)), TOOL_OUTPUT_CLIP);
+        const exitCode = data.result?.meta?.exitCode;
+        const exit = typeof exitCode === "number" ? `, exit code ${exitCode}` : "";
+        return `[tool ${data.name} ${jsonText(data.input)} (${data.status}${exit}): ${output}]`;
+      })
+      .join("\n")
+      .trim();
+    const label = { user: "User", assistant: "Assistant", system: "Notification", tool: "Tool" }[
+      message.role
+    ];
+    return body ? [`${label}: ${body}`] : [];
+  });
 }
 
 /** Text of every message after `since` (seq), prefixed by the prior summary so the new one folds it in. */
