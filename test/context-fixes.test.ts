@@ -74,6 +74,26 @@ function assertPairs(messages: ModelMessage[]) {
   }
 }
 
+test("cancelled queued inputs stay out of model prompts, handoff, and compaction", async () => {
+  const cancelled = entry("s1", "user", [text("dropped instruction")]);
+  cancelled.message.status = "interrupted";
+  const messages = [cancelled, entry("s1", "user", [text("keep this instruction")])];
+  const { impl } = await setup(messages);
+  expect((await impl.build(buildReq(info(1_000_000)))).messages).toEqual([
+    { role: "user", content: [{ type: "text", text: "keep this instruction" }] },
+  ]);
+  expect(await impl.handoff?.({ entries: messages })).toEqual(["User: keep this instruction"]);
+  await impl.compact({
+    sessionId: "s1",
+    reason: "manual",
+    summarize: async (transcript) => {
+      expect(transcript).toContain("keep this instruction");
+      expect(transcript).not.toContain("dropped instruction");
+      return "summary";
+    },
+  });
+});
+
 describe("tool calls", () => {
   test("handoff keeps a harness tool's recorded output and exit code together", async () => {
     const messages = [
