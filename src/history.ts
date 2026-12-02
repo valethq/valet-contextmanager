@@ -12,6 +12,9 @@ export interface SummaryCut {
 
 type ToolCallData = Extract<PartData, { type: "tool-call" }>;
 
+const cancelledInput = (message: Message): boolean =>
+  message.status === "interrupted" && (message.role === "user" || message.role === "system");
+
 // spec-gap: only image file parts have a ModelContent form; other files stay a text note.
 export function fileNote(message: Message, file: Extract<PartData, { type: "file" }>): string {
   const verb = message.role === "assistant" ? "presented to the user" : "attached";
@@ -83,6 +86,7 @@ function partLine(message: Message, data: PartData): string | undefined {
 /** One group per stored message, so trimming keeps tools beside their results. */
 export function handoffLines(entries: Entry[]): string[] {
   return entries.flatMap(({ message, parts }) => {
+    if (cancelledInput(message)) return [];
     const body = parts
       .flatMap(({ data }) => {
         if (data.type !== "tool-call") return partLine(message, data) ?? [];
@@ -104,7 +108,7 @@ export function handoffLines(entries: Entry[]): string[] {
 export function transcript(entries: Entry[], since: SummaryCut | undefined): string {
   const lines: string[] = [];
   for (const { message, parts } of entries) {
-    if (since !== undefined && message.seq <= since.coversThroughSeq) continue;
+    if (cancelledInput(message) || (since !== undefined && message.seq <= since.coversThroughSeq)) continue;
     const body = parts.flatMap((p) => {
       const line = partLine(message, p.data);
       return line === undefined ? [] : [line];
@@ -191,7 +195,7 @@ export function modelHistory(
   const messages: ModelMessage[] = [];
   const chars: number[] = [];
   for (const { message, parts } of entries) {
-    if (message.role === "assistant" && message.runId === opts.runId) continue;
+    if (cancelledInput(message) || (message.role === "assistant" && message.runId === opts.runId)) continue;
     if (opts.cut && message.seq <= opts.cut.coversThroughSeq) continue;
     for (const m of messageModels(message, parts, opts.images)) {
       messages.push(m);
