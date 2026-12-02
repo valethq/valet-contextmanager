@@ -75,6 +75,25 @@ function assertPairs(messages: ModelMessage[]) {
 }
 
 describe("tool calls", () => {
+  test("handoff keeps a harness tool's recorded output and exit code together", async () => {
+    const messages = [
+      entry("s1", "assistant", [
+        { type: "reasoning", text: "PRIVATE" },
+        call("pwd", "error", { output: "permission denied", result: { content: [], meta: { exitCode: 1 } } }),
+        text("I could not read the directory."),
+      ]),
+    ];
+    const { impl } = await setup(messages);
+    expect(await impl.handoff?.({ entries: messages })).toEqual([
+      'Assistant: [tool exec {"cmd":"pwd"} (error, exit code 1): permission denied]\nI could not read the directory.',
+    ]);
+    expect((await impl.build(buildReq(info(1_000_000)))).messages.at(-2)).toMatchObject({
+      role: "tool",
+      callId: "pwd",
+      content: [{ type: "text", text: "permission denied" }],
+    });
+  });
+
   test("replays tool calls with their results, then later text as a new assistant message", async () => {
     const { impl } = await setup([
       entry("s1", "user", [text("go")]),
